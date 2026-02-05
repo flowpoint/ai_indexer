@@ -1,5 +1,6 @@
 import tokenizers
 #from transformers import AutoTokenizer
+import onnxruntime
 
 from tqdm import tqdm
 import click
@@ -16,13 +17,16 @@ import sys
 from time import time
 from more_itertools import chunked, flatten, batched
 
-model_type = None
 model_name = None
 # the index here is the faiss index and the db together
-index_folder = Path('./index')
-db_path = index_folder / Path('db.lmdb')
-vectors_path = index_folder / Path('vectors.zarr')
-faiss_file = index_folder / Path('faiss.index')
+def set_index_folder(fol=Path('./index')):
+    global index_folder, db_path, vectors_path,  faiss_file
+    index_folder = fol
+    db_path = index_folder / Path('db.lmdb')
+    vectors_path = index_folder / Path('vectors.zarr')
+    faiss_file = index_folder / Path('faiss.index')
+
+set_index_folder()
 
 compile_model = False
 
@@ -75,50 +79,55 @@ def format_text2(texts, type_):
         raise RuntimeError(f'unkown format {type_}')
    
 
-def set_model(model_type_):
-    global model_type
+def set_model(model_name_):
     global embedding_size
     global model_name
 
-    model_type = model_type_
-
-    embedding_size = 384
-    '''
-    if model_type == 'big':
+    if model_name_ == 'big':
         model_name = 'intfloat/e5-mistral-7b-instruct'
         embedding_size = 4096
-    elif model_type == 'small':
-        model_name = 'intfloat/e5-small-v2'
+    elif model_name_ == 'small':
+        #model_name = 'intfloat/e5-small-v2'
+        model_name = 'onnx_model_export/intfloat_e5_small_v2'
         embedding_size = 384
     else:
-        raise RuntimeError(f'unknown model type {model_type}')
-    '''
+        model_name = model_name_
+        embedding_size = 384
+        #raise RuntimeError(f'unknown model type {model_name_}')
 
 
 def load_model():
     global model
+    global model_name
     global tokenizer
     global embedding_size
 
     if model is None:
-        import onnxruntime
+        model_path = Path(model_name)
 
         #model_name = 'intfloat/e5-small-v2'
-        model_name = 'onnx_model_export/intfloat_e5_small_v2'
-        onnx_file = 'onnx_model_export/intfloat_e5_small_v2/model.onnx'
+        #model_path = 'onnx_model_export/intfloat_e5_small_v2'
+        onnx_file = str(model_path / 'model.onnx') #'onnx_model_export/intfloat_e5_small_v2/model.onnx'
+        tokenizer_file = str(model_path / 'tokenizer.json')
         ##tokenizer = AutoTokenizer.from_pretrained('intfloat/e5-small-v2')
         #tokenizer = AutoTokenizer.from_pretrained(model_name)
-        tokenizer = tokenizers.Tokenizer.from_file('onnx_model_export/intfloat_e5_small_v2/tokenizer.json')
+        print(tokenizer_file)
+        try:
+            tokenizer = tokenizers.Tokenizer.from_file(tokenizer_file)
+        except Exception as e:
+            raise Exception(f'error: {tokenizer_file}')
+            raise e
         tokenizer.enable_truncation(512)
         tokenizer.enable_padding()
         #model = onnxruntime.InferenceSession(onnx_file)
         model = onnxruntime.InferenceSession(onnx_file, providers=['TensorrtExecutionProvider', 'CUDAExecutionProvider'])
         #model = onnxruntime.InferenceSession(onnx_file, providers=['CUDAExecutionProvider'])
+        #model = onnxruntime.InferenceSession(onnx_file, providers=['CPUExecutionProvider'])
 
 
-    #if tokenizer is None:
-        #tokenizer = AutoTokenizer.from_pretrained(model_name)
-        #tokenizer = tokenizers.Tokenizer.from_file('tok1/tokenizers.json')
+        #if tokenizer is None:
+            #tokenizer = AutoTokenizer.from_pretrained(model_name)
+            #tokenizer = tokenizers.Tokenizer.from_file('tok1/tokenizers.json')
 
 def embed_batch(texts, type_):
     load_model()
@@ -208,7 +217,7 @@ def search_query(query, topk):
         # skip because index is loaded
         pass
     elif not faiss_file.exists():
-        raise RuntimeError('error: faiss index not found, consider rebuilding')
+        raise RuntimeError(f'error: faiss index at {faiss_file} not found, consider rebuilding')
     else:
         faiss_index = read_index(str(faiss_file))
         if faiss_index.ntotal < env.stat()['entries']:
@@ -302,7 +311,7 @@ CONTEXT_SETTINGS = dict(help_option_names=['-h', '--help'])
 @click.group(context_settings=CONTEXT_SETTINGS)
 @click.pass_context
 @click.option('-d', '--device', 'device_', type=click.Choice(['auto','cpu','cuda']), default='auto')
-@click.option('-m', '--model_type', 'model_type_', type=click.Choice(['small','big']), default='big')
+@click.option('-m', '--model_type', 'model_type_', type=click.Choice(['small','big']), default='small')
 def cli(ctx, device_, model_type_):
     ''' a simple semantic search cli tool '''
     global device
